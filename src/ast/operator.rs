@@ -136,21 +136,25 @@ impl<'s> BinaryOperator<'s> {
 
             BinaryOperator::LogicalOr(_) => Precedence::LogicalOr,
 
-            BinaryOperator::LogicalAnd(_)
-            | BinaryOperator::In(_)
-            | BinaryOperator::Instanceof(_) => Precedence::TestOrLogicalAnd,
+            BinaryOperator::LogicalAnd(_) => Precedence::TestOrLogicalAnd,
 
             BinaryOperator::BitwiseOr(_) => Precedence::BitwiseOr,
             BinaryOperator::BitwiseXor(_) => Precedence::BitwiseXor,
             BinaryOperator::BitwiseAnd(_) => Precedence::BitwiseAnd,
 
-            BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_) => Precedence::Equality,
+            // Squirrel 3 (`SQCompiler::EqExp`) puts `<=>` with `==` and `!=`.
+            BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_) | BinaryOperator::ThreeWay(_) => {
+                Precedence::Equality
+            }
 
+            // Squirrel 3 (`SQCompiler::CompExp`) puts `in` and `instanceof` with the relational
+            // operators. Respawn's compiler is derived from Squirrel 3, so both flavors agree.
             BinaryOperator::Less(_)
             | BinaryOperator::LessEqual(_)
             | BinaryOperator::Greater(_)
             | BinaryOperator::GreaterEqual(_)
-            | BinaryOperator::ThreeWay(_) => Precedence::Comparison,
+            | BinaryOperator::In(_)
+            | BinaryOperator::Instanceof(_) => Precedence::Comparison,
 
             BinaryOperator::ShiftLeft(_, _)
             | BinaryOperator::ShiftRight(_, _)

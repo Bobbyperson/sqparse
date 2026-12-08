@@ -6,6 +6,7 @@ use crate::ast::{
     VarExpression, VectorExpression,
 };
 use crate::parser::ParseResult;
+use crate::parser::depth;
 use crate::parser::array::array_value;
 use crate::parser::class::class_definition;
 use crate::parser::function::{call_argument, function_definition, function_params};
@@ -15,11 +16,12 @@ use crate::parser::parse_result_ext::ParseResultExt;
 use crate::parser::table::table_slot;
 use crate::parser::token_list::TokenList;
 use crate::parser::token_list_ext::TokenListExt;
-use crate::parser::type_::type_;
+use crate::parser::type_::{may_precede_function, type_};
 use crate::token::{TerminalToken, TokenType};
 use crate::{ContextType, ParseErrorType};
 
 pub fn expression(tokens: TokenList, precedence: Precedence) -> ParseResult<Box<Expression>> {
+    let _depth = depth::enter(tokens)?;
     let (mut next_tokens, mut value) = value(tokens)?;
 
     loop {
@@ -57,6 +59,10 @@ fn value(tokens: TokenList) -> ParseResult<Box<Expression>> {
 }
 
 pub fn function(tokens: TokenList) -> ParseResult<FunctionExpression> {
+    if !may_precede_function(tokens) {
+        return Err(tokens.error(ParseErrorType::ExpectedTerminal(TerminalToken::Function)));
+    }
+
     type_(tokens)
         .not_line_ending()
         .maybe(tokens)
@@ -184,6 +190,14 @@ pub fn array(tokens: TokenList) -> ParseResult<ArrayExpression> {
         )
 }
 
+/// Parses a vector literal, `< x, y, z >`.
+///
+/// The closing `>` is ambiguous with the greater-than operator, so the `z` component is parsed with
+/// [`Precedence::Bitshift`]: it may contain arithmetic and property/call/index chains, but any
+/// operator with lower precedence than a bit shift (comparisons, `in`, `instanceof`, equality,
+/// bitwise and logical operators, ternaries and assignments) must be wrapped in parentheses.
+/// For example `<1, 2, a ? 3 : 4>` is rejected but `<1, 2, (a ? 3 : 4)>` is accepted. The `x`
+/// and `y` components are not restricted beyond excluding the comma operator.
 pub fn vector(tokens: TokenList) -> ParseResult<VectorExpression> {
     tokens
         .terminal(TerminalToken::Less)
@@ -354,7 +368,9 @@ fn ternary<'s>(
         .determines(|tokens, question| {
             let (tokens, true_value) = expression(tokens, Precedence::None)?;
             let (tokens, separator) = tokens.terminal(TerminalToken::Colon)?;
-            let (tokens, false_value) = expression(tokens, Precedence::Ternary)?;
+            // Like Squirrel's `Expression()`, the false branch may itself be an assignment or
+            // another (right associative) ternary, but not a comma expression.
+            let (tokens, false_value) = expression(tokens, Precedence::Comma)?;
 
             Ok((
                 tokens,
@@ -384,7 +400,13 @@ fn binary<'s>(
             }
         })
         .determines(|tokens, operator| {
-            expression(tokens, operator.precedence()).map_val(|right| BinaryExpression {
+            // Assignment operators are right associative (`a = b = c` is `a = (b = c)`), so the
+            // right side may contain another assignment. Everything else is left associative.
+            let right_precedence = match operator.precedence() {
+                Precedence::Assignment => Precedence::Comma,
+                precedence => precedence,
+            };
+            expression(tokens, right_precedence).map_val(|right| BinaryExpression {
                 left: left.take(),
                 operator,
                 right,
@@ -402,13 +424,20 @@ fn index<'s>(
         return Err(tokens.error(ParseErrorType::Precedence));
     }
 
+    // Like Squirrel ("cannot break deref"), an index cannot start on a new line. This keeps
+    // `[a\n[1, 2]]` and `{ x = a\n[k] = v }` as separate values/slots instead of `a[...]`.
+    if tokens.is_newline() {
+        return Err(tokens.error(ParseErrorType::IllegalLineBreak));
+    }
+
     tokens
         .terminal(TerminalToken::OpenSquare)
         .determines_and_opens(
             ContextType::Expression,
             |tokens| tokens.terminal(TerminalToken::CloseSquare),
             |tokens, open, close| {
-                expression(tokens, Precedence::None).map_val(|index| IndexExpression {
+                // The index is a single expression; `a[1, 2]` is not a comma expression.
+                expression(tokens, Precedence::Comma).map_val(|index| IndexExpression {
                     base: left.take(),
                     open,
                     index,

@@ -52,6 +52,6 @@ pub use self::lexer::{
     tokenize_partial, tokenize_partial_with_error_limit,
 };
 pub use self::parser::{
-    ContextType, ParseError, ParseErrorContext, ParseErrorType, ParseRecovery, ParsedStatement,
+    ContextType, MAX_NESTING_DEPTH, ParseError, ParseErrorContext, ParseErrorType, ParseRecovery, ParsedStatement,
     PartialParse, TokenAffinity, parse, parse_partial,
 };

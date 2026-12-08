@@ -1,4 +1,5 @@
-// Based on http://www.squirrel-lang.org/doc/squirrel2.html#d0e1124
+// Based on the expression functions in Squirrel 3's `sqcompiler.cpp` (`LogicalOrExp` down to
+// `PrefixedExpr`).
 
 /// Table of precedence values for different kinds of expression operators.
 ///
@@ -28,7 +29,10 @@ pub enum Precedence {
     /// `A || B`.
     LogicalOr = 4,
 
-    /// `A && B`, `A in B`, `A instanceof B`.
+    /// `A && B`.
+    ///
+    /// The name is historical: `in` and `instanceof` used to share this level, but follow Squirrel 3
+    /// and have [`Comparison`](Precedence::Comparison) precedence.
     TestOrLogicalAnd = 5,
 
     /// `A | B`
@@ -40,10 +44,10 @@ pub enum Precedence {
     /// `A & B`
     BitwiseAnd = 8,
 
-    /// Binary equality like `A == B` and `A != B`.
+    /// Binary equality like `A == B`, `A != B` and `A <=> B`.
     Equality = 9,
 
-    /// Binary comparisons like `A < B`, `A <= B`, etc.
+    /// Binary comparisons like `A < B`, `A <= B`, `A in B` and `A instanceof B`.
     Comparison = 10,
 
     /// Bitshift operators like `<<`, `>>`, `>>>`.

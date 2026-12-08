@@ -7,15 +7,6 @@ use crate::lexer::parse_str::ParseStr;
 use crate::lexer::symbol::try_symbol;
 use crate::token::{Comment, Token, TokenLine, TokenType};
 
-macro_rules! try_some {
-    ($val:expr) => {
-        match $val {
-            Ok(val) => val,
-            Err(err) => return Some(Err(err)),
-        }
-    };
-}
-
 pub struct TokenIter<'s> {
     val: ParseStr<'s>,
     flavor: Flavor,
@@ -27,8 +18,12 @@ pub struct TokenIter<'s> {
 
 impl<'s> TokenIter<'s> {
     pub fn new(val: &'s str, flavor: Flavor) -> TokenIter<'s> {
+        // Skip a leading UTF-8 byte order mark. Token ranges still index the original string, so
+        // the first token after the BOM starts at byte 3.
+        let parse_str = ParseStr::new(val);
+        let parse_str = parse_str.strip_prefix("\u{feff}").unwrap_or(parse_str);
         TokenIter {
-            val: ParseStr::new(val),
+            val: parse_str,
             flavor,
             current_token: None,
             pending_error: None,
@@ -50,7 +45,12 @@ impl<'s> TokenIter<'s> {
                 .next()
                 .map_or(start, |character| start + character.len_utf8()),
             LexerErrorType::EndOfLineInsideString => error.range.start,
-            LexerErrorType::EndOfInputInsideString => self.val.end_offset(),
+            LexerErrorType::EndOfInputInsideString | LexerErrorType::EndOfInputInsideComment => {
+                self.val.end_offset()
+            }
+            LexerErrorType::InvalidNumber | LexerErrorType::InvalidCharLiteral => {
+                error.range.end.max(start + 1)
+            }
             LexerErrorType::UnmatchedOpener { .. }
             | LexerErrorType::UnmatchedClose { .. }
             | LexerErrorType::MismatchedClose { .. } => {
@@ -109,7 +109,10 @@ impl<'s> Iterator for TokenIter<'s> {
 
                 // Add the previous line of comments to the next tokens `before_lines` list.
                 self.before_lines.push(line);
-            } else if let Some((comment, remaining)) = try_some!(try_comment(self.val)) {
+            } else if let Some((comment, remaining)) = match try_comment(self.val) {
+                Ok(result) => result,
+                Err(error) => return self.recover_error(error),
+            } {
                 self.val = remaining;
                 self.current_line_comments.push(comment);
             } else if let Some((token_ty, remaining)) = match try_token_ty(self.val, self.flavor) {

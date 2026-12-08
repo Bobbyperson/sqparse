@@ -145,6 +145,23 @@ pub enum ParseErrorType {
 
     /// Expected a string literal.
     ExpectedStringLiteral,
+
+    /// The input is nested more deeply than the parser supports.
+    ///
+    /// Parsing is recursive, so very deep nesting (e.g. thousands of `{` or `(`) is rejected with
+    /// this error instead of overflowing the stack. See [`MAX_NESTING_DEPTH`].
+    ///
+    /// [`MAX_NESTING_DEPTH`]: crate::MAX_NESTING_DEPTH
+    NestingTooDeep,
+
+    /// An opening delimiter has no valid matching closing delimiter in the token list.
+    ///
+    /// This cannot happen for token lists produced by [`tokenize`] or [`tokenize_partial`], which
+    /// always pair delimiters, but can happen for hand-built [`TokenItem`]s.
+    ///
+    /// [`tokenize`]: crate::tokenize
+    /// [`tokenize_partial`]: crate::tokenize_partial
+    UnmatchedDelimiter,
 }
 
 /// An error emitted while trying to parse a token list.
@@ -325,7 +342,9 @@ impl ParseError {
     }
 
     pub(crate) fn into_non_fatal(mut self) -> Self {
-        self.is_fatal = false;
+        // Hitting the nesting limit must abort the whole parse. Letting callers backtrack and try
+        // alternatives would just descend to the limit again, repeatedly.
+        self.is_fatal = self.ty == ParseErrorType::NestingTooDeep;
         self
     }
 }
@@ -365,6 +384,8 @@ impl std::fmt::Display for ParseErrorType {
             ParseErrorType::ExpectedGlobalDefinition => write!(f, "expected a global definition"),
             ParseErrorType::ExpectedSlot => write!(f, "expected a slot"),
             ParseErrorType::ExpectedStringLiteral => write!(f, "expected a string literal"),
+            ParseErrorType::NestingTooDeep => write!(f, "too much nesting"),
+            ParseErrorType::UnmatchedDelimiter => write!(f, "delimiter has no matching close"),
 
             // todo: these need rewording to fit with "<>, found a <>"
             ParseErrorType::IllegalLineBreak => {

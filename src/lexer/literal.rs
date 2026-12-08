@@ -1,13 +1,18 @@
 use crate::lexer::error::{LexerError, LexerErrorType};
 use crate::lexer::parse_str::ParseStr;
 use crate::token::{LiteralBase, LiteralToken, StringToken};
-use lexical::NumberFormatBuilder;
 
 pub fn try_literal(val: ParseStr) -> Result<Option<(LiteralToken, ParseStr)>, LexerError> {
-    if let Some((num_val, remaining)) = try_number(val) {
+    if let Some((num_val, remaining)) = try_number(val)? {
         return Ok(Some((num_val, remaining)));
     }
     if let Some((char_val, remaining)) = try_string_val(val, '\'', false)? {
+        if !is_single_char_literal(char_val) {
+            return Err(LexerError::new(
+                LexerErrorType::InvalidCharLiteral,
+                val.start_offset()..remaining.start_offset(),
+            ));
+        }
         return Ok(Some((LiteralToken::Char(char_val), remaining)));
     }
     if let Some((str_val, remaining)) = try_string(val)? {
@@ -16,79 +21,150 @@ pub fn try_literal(val: ParseStr) -> Result<Option<(LiteralToken, ParseStr)>, Le
     Ok(None)
 }
 
-fn starts_with_octal(val: &str) -> bool {
-    let mut chars = val.chars();
+/// Returns true if the contents of a `'...'` literal are a single character or escape sequence.
+fn is_single_char_literal(contents: &str) -> bool {
+    let mut chars = contents.chars();
     match chars.next() {
-        Some('0') => {}
-        Some(_) | None => return false,
-    };
-    chars
-        .next()
-        .map(|digit| digit.is_ascii_digit())
-        .unwrap_or(false)
+        None => false,
+        Some('\\') => match chars.next() {
+            Some(escape @ ('x' | 'u' | 'U')) => {
+                let max_digits = if escape == 'U' { 8 } else { 4 };
+                let digits = chars.as_str();
+                !digits.is_empty()
+                    && digits.len() <= max_digits
+                    && digits.chars().all(|c| c.is_ascii_hexdigit())
+            }
+            Some(_) => chars.next().is_none(),
+            None => false,
+        },
+        Some(_) => chars.next().is_none(),
+    }
 }
 
-fn try_number(val: ParseStr) -> Option<(LiteralToken, ParseStr)> {
-    let starts_with_digit = val.as_str().starts_with(|c: char| c.is_ascii_digit());
+/// Maximum number of digits in a hexadecimal literal, matching Squirrel's `MAX_HEX_DIGITS` for a
+/// 64-bit `SQInteger`.
+const MAX_HEX_DIGITS: usize = 16;
 
-    if starts_with_digit {
-        let (base, remaining) = if val.as_str().starts_with("0x") {
-            (LiteralBase::Hexadecimal, val.from(2))
-        } else if starts_with_octal(val.as_str()) {
-            (LiteralBase::Octal, val.from(1))
-        } else {
-            (LiteralBase::Decimal, val)
-        };
+/// Builds an [`InvalidNumber`] error covering the number and any identifier characters stuck to it.
+///
+/// [`InvalidNumber`]: LexerErrorType::InvalidNumber
+fn invalid_number(val: ParseStr, end: usize) -> LexerError {
+    let tail = val.as_str()[end..]
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(val.len() - end);
+    LexerError::new(
+        LexerErrorType::InvalidNumber,
+        val.start_offset()..val.start_offset() + end + tail,
+    )
+}
 
-        const DECIMAL_FORMAT: u128 = NumberFormatBuilder::decimal();
-        const OCTAL_FORMAT: u128 = NumberFormatBuilder::octal();
-        const HEXADECIMAL_FORMAT: u128 = NumberFormatBuilder::hexadecimal();
+/// Accumulates digits in the given radix with wrapping overflow, like Squirrel's `LexInteger`,
+/// `LexOctal` and `LexHexadecimal`.
+fn wrapping_integer(digits: &str, radix: u32) -> i64 {
+    digits.chars().fold(0u64, |acc, digit| {
+        acc.wrapping_mul(u64::from(radix))
+            .wrapping_add(u64::from(digit.to_digit(radix).unwrap_or(0)))
+    }) as i64
+}
 
-        let parse_result = match base {
-            LiteralBase::Decimal => lexical::parse_partial_with_options::<i64, _, DECIMAL_FORMAT>(
-                remaining.as_str(),
-                &lexical::ParseIntegerOptions::new(),
-            ),
-            LiteralBase::Octal => lexical::parse_partial_with_options::<i64, _, OCTAL_FORMAT>(
-                remaining.as_str(),
-                &lexical::ParseIntegerOptions::new(),
-            ),
-            LiteralBase::Hexadecimal => {
-                lexical::parse_partial_with_options::<i64, _, HEXADECIMAL_FORMAT>(
-                    remaining.as_str(),
-                    &lexical::ParseIntegerOptions::new(),
-                )
+/// Lexes a number literal, following Squirrel's `SQLexer::ReadNumber`.
+///
+/// - `0x`/`0X` followed by up to 16 hex digits is a hexadecimal integer.
+/// - `0` followed by `0-7` is an octal integer; a trailing `8` or `9` is an error.
+/// - Anything else (including `08`, `09` and `.5`) is decimal. A `.` or an exponent
+///   (`e`/`E`, optional sign, digits) makes it a float.
+///
+/// Hexadecimal and octal literals never become floats, so `0xFF.tofloat()` is an integer followed
+/// by a property access. Integers that overflow wrap around like they do in Squirrel.
+fn try_number(val: ParseStr) -> Result<Option<(LiteralToken, ParseStr)>, LexerError> {
+    let text = val.as_str();
+    let bytes = text.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return Ok(None);
+    };
+    let starts_with_dot_digit = first == b'.' && bytes.get(1).is_some_and(u8::is_ascii_digit);
+    if !first.is_ascii_digit() && !starts_with_dot_digit {
+        return Ok(None);
+    }
+
+    if first == b'0' {
+        match bytes.get(1) {
+            Some(b'x' | b'X') => {
+                let digit_count = bytes[2..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_hexdigit())
+                    .count();
+                let end = 2 + digit_count;
+                if digit_count == 0 || digit_count > MAX_HEX_DIGITS {
+                    return Err(invalid_number(val, end));
+                }
+                let value = wrapping_integer(&text[2..end], 16);
+                return Ok(Some((
+                    LiteralToken::Int(value, LiteralBase::Hexadecimal),
+                    val.from(end),
+                )));
             }
-        };
-
-        let (int_val, remaining) = match parse_result {
-            Err(_) | Ok((_, 0)) => return None,
-            Ok((parsed_val, len)) => (LiteralToken::Int(parsed_val, base), remaining.from(len)),
-        };
-
-        if !remaining.as_str().starts_with('.') {
-            return Some((int_val, remaining));
+            Some(b'0'..=b'7') => {
+                let digit_count = bytes[1..]
+                    .iter()
+                    .take_while(|b| (b'0'..=b'7').contains(*b))
+                    .count();
+                let end = 1 + digit_count;
+                if bytes.get(end).is_some_and(u8::is_ascii_digit) {
+                    return Err(invalid_number(val, end));
+                }
+                let value = wrapping_integer(&text[1..end], 8);
+                return Ok(Some((
+                    LiteralToken::Int(value, LiteralBase::Octal),
+                    val.from(end),
+                )));
+            }
+            _ => {}
         }
     }
 
-    let starts_with_dot = val.as_str().starts_with('.');
-    if !starts_with_digit && !starts_with_dot {
-        return None;
+    // Decimal. Like Squirrel, keep consuming `.`, digits and a single exponent, so that e.g.
+    // `1.5.3` is one (cursed) token whose value is the longest valid float prefix.
+    let mut end = 0;
+    let mut is_float = false;
+    let mut has_exponent = false;
+    while let Some(&byte) = bytes.get(end) {
+        match byte {
+            b'0'..=b'9' => end += 1,
+            b'.' => {
+                is_float = true;
+                end += 1;
+            }
+            b'e' | b'E' => {
+                if has_exponent {
+                    return Err(invalid_number(val, end));
+                }
+                is_float = true;
+                has_exponent = true;
+                end += 1;
+                if matches!(bytes.get(end), Some(b'+' | b'-')) {
+                    end += 1;
+                }
+                if !bytes.get(end).is_some_and(u8::is_ascii_digit) {
+                    return Err(invalid_number(val, end));
+                }
+            }
+            _ => break,
+        }
     }
 
-    match lexical::parse_partial::<f64, _>(val.as_str()) {
-        Err(_) => None,
-        Ok((_, 1)) if starts_with_dot => None,
-        Ok((parsed_val, len)) => {
-            // The Squirrel lexer is a bit cursed and parses but ignores any [.0-9] chars after
-            // a floating point number, so we need to skip those here
-            let val = val.from(len);
-            let float_end = val
-                .as_str()
-                .find(|c: char| c != '.' && !c.is_ascii_digit())
-                .unwrap_or_else(|| val.len());
-            Some((LiteralToken::Float(parsed_val), val.from(float_end)))
-        }
+    let number_text = &text[..end];
+    if !is_float {
+        let value = wrapping_integer(number_text, 10);
+        return Ok(Some((
+            LiteralToken::Int(value, LiteralBase::Decimal),
+            val.from(end),
+        )));
+    }
+
+    match lexical::parse_partial::<f64, _>(number_text) {
+        Ok((value, len)) if len > 0 => Ok(Some((LiteralToken::Float(value), val.from(end)))),
+        _ => Err(invalid_number(val, end)),
     }
 }
 

@@ -2,6 +2,7 @@ mod array;
 mod class;
 mod context;
 mod control;
+mod depth;
 mod enum_;
 mod error;
 mod expression;
@@ -20,6 +21,7 @@ mod type_;
 mod variable;
 
 pub use self::context::ContextType;
+pub use self::depth::MAX_NESTING_DEPTH;
 pub use self::error::{ParseError, ParseErrorContext, ParseErrorType, TokenAffinity};
 use crate::Flavor;
 use crate::ast::{Program, Statement};
@@ -56,6 +58,7 @@ type ParseResult<'s, T> = Result<(TokenList<'s>, T), ParseError>;
 /// assert_eq!(program.statements.len(), 3);
 /// ```
 pub fn parse<'s>(items: &'s [TokenItem<'s>], flavor: Flavor) -> Result<Program<'s>, ParseError> {
+    let _depth = depth::DepthScope::new();
     let tokens = TokenList::new(flavor, items);
     let (tokens, statements) = tokens.many_until_ended(statement)?;
     assert!(tokens.is_ended());
@@ -101,6 +104,7 @@ pub struct ParseRecovery {
 /// This is intended for analysis tools that can use an incomplete syntax tree. Formatters and
 /// other source-preserving transformations should continue to use [`parse`].
 pub fn parse_partial<'s>(items: &'s [TokenItem<'s>], flavor: Flavor) -> PartialParse<'s> {
+    let _depth = depth::DepthScope::new();
     let mut tokens = TokenList::new(flavor, items);
     let mut statements = Vec::new();
     let mut errors = Vec::new();

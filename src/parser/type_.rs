@@ -3,6 +3,7 @@ use crate::ast::{
     ReferenceType, StructType, Type,
 };
 use crate::parser::ParseResult;
+use crate::parser::depth;
 use crate::parser::expression::expression;
 use crate::parser::function::function_ref_param;
 use crate::parser::identifier::identifier;
@@ -10,10 +11,12 @@ use crate::parser::parse_result_ext::ParseResultExt;
 use crate::parser::struct_::struct_definition;
 use crate::parser::token_list::TokenList;
 use crate::parser::token_list_ext::TokenListExt;
-use crate::token::TerminalToken;
+use crate::token::{TerminalToken, TokenType};
 use crate::{ContextType, Flavor, ParseErrorType};
 
 pub fn type_(tokens: TokenList) -> ParseResult<Type> {
+    let _depth = depth::enter(tokens)?;
+
     // Only SquirrelRespawn supports types. Other flavors only support `local` and `var`.
     if tokens.flavor() != Flavor::SquirrelRespawn {
         return local(tokens).map_val(Type::Local);
@@ -32,6 +35,59 @@ pub fn type_(tokens: TokenList) -> ParseResult<Type> {
                 type_ = new_type;
             }
             (new_tokens, None) => return Ok((new_tokens, type_container.unwrap())),
+        }
+    }
+}
+
+/// Cheaply checks whether a `function` keyword could follow a (possibly empty) type starting here.
+///
+/// This over-approximates the tokens a type can contain and skips bracketed groups in O(1) using
+/// the lexer's `close_index`, so it never rejects a real typed function literal. It exists so that
+/// expression parsing does not speculatively parse every `a[...]` as an array type before parsing
+/// it again as an index, which made nested indexing exponential.
+pub fn may_precede_function(tokens: TokenList) -> bool {
+    if tokens.flavor() != Flavor::SquirrelRespawn {
+        return true;
+    }
+
+    let mut tokens = tokens;
+    let mut generic_depth = 0usize;
+    loop {
+        let Some(item) = tokens.next() else {
+            return false;
+        };
+        let next_index = match item.token.ty {
+            TokenType::Terminal(TerminalToken::Function) => return true,
+            TokenType::Identifier(_)
+            | TokenType::Terminal(
+                TerminalToken::Local
+                | TerminalToken::Struct
+                | TerminalToken::FunctionRef
+                | TerminalToken::OrNull
+                | TerminalToken::BitwiseAnd,
+            ) => tokens.start_index() + 1,
+            TokenType::Terminal(TerminalToken::Less) => {
+                generic_depth += 1;
+                tokens.start_index() + 1
+            }
+            TokenType::Terminal(TerminalToken::Greater) if generic_depth > 0 => {
+                generic_depth -= 1;
+                tokens.start_index() + 1
+            }
+            TokenType::Terminal(TerminalToken::Comma) if generic_depth > 0 => {
+                tokens.start_index() + 1
+            }
+            TokenType::Terminal(
+                TerminalToken::OpenSquare | TerminalToken::OpenBracket | TerminalToken::OpenBrace,
+            ) => match item.close_index {
+                Some(close_index) => close_index + 1,
+                None => return false,
+            },
+            _ => return false,
+        };
+        match tokens.skip_to(next_index) {
+            Some(next_tokens) => tokens = next_tokens,
+            None => return false,
         }
     }
 }

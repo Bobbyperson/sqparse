@@ -26,6 +26,33 @@ pub enum LexerErrorType<'s> {
     /// ```
     EndOfLineInsideString,
 
+    /// The input string ended in the middle of a `/* ... */` comment.
+    ///
+    /// # Example
+    /// ```text
+    /// /* this comment never ends
+    /// ^ error
+    /// ```
+    EndOfInputInsideComment,
+
+    /// A numeric literal is malformed.
+    ///
+    /// # Example
+    /// ```text
+    /// 0x  078  1e  0x11112222333344445
+    /// ^ error
+    /// ```
+    InvalidNumber,
+
+    /// A character literal is empty or contains more than one character.
+    ///
+    /// # Example
+    /// ```text
+    /// ''  'ab'
+    /// ^ error
+    /// ```
+    InvalidCharLiteral,
+
     /// Something in the input was not recognized as a valid token.
     ///
     /// # Example
@@ -119,6 +146,13 @@ impl std::fmt::Display for LexerErrorType<'_> {
             LexerErrorType::EndOfLineInsideString => {
                 write!(f, "strings cannot span multiple lines")
             }
+            LexerErrorType::EndOfInputInsideComment => {
+                write!(f, "input ended in the middle of a comment")
+            }
+            LexerErrorType::InvalidNumber => write!(f, "invalid number literal"),
+            LexerErrorType::InvalidCharLiteral => {
+                write!(f, "character literals must contain exactly one character")
+            }
             LexerErrorType::InvalidInput => write!(f, "unrecognized token"),
             LexerErrorType::UnmatchedOpener { open, .. } => {
                 write!(f, "unclosed delimiter {open}")
@@ -157,6 +191,9 @@ impl std::fmt::Display for LexerErrorInlineDisplay<'_> {
             LexerErrorType::MismatchedClose { expected_close, .. } => {
                 write!(f, "expected {expected_close}")
             }
+            LexerErrorType::EndOfInputInsideComment => write!(f, "help: add a `*/`"),
+            LexerErrorType::InvalidNumber => write!(f, "not a valid number"),
+            LexerErrorType::InvalidCharLiteral => write!(f, "not a single character"),
             LexerErrorType::InvalidInput => write!(f, "not sure what this is"),
         }
     }

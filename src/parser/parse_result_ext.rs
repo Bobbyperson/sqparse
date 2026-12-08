@@ -100,7 +100,21 @@ pub trait ParseResultExt<'s, T>: Sized {
         inner: FInner,
     ) -> ParseResult<'s, Out> {
         let (tokens, open_val) = self.into_parse_result()?;
-        let close_index = tokens.previous().unwrap().close_index.unwrap();
+
+        // `tokenize` always pairs delimiters, but `TokenItem` fields are public, so a hand-built
+        // token list may have a missing or out-of-range `close_index`. Report it instead of
+        // panicking.
+        let close_index = tokens
+            .previous()
+            .and_then(|open_item| open_item.close_index)
+            .filter(|close_index| {
+                *close_index >= tokens.start_index() && *close_index < tokens.end_index()
+            });
+        let Some(close_index) = close_index else {
+            return Err(tokens
+                .error_before(ParseErrorType::UnmatchedDelimiter)
+                .into_fatal());
+        };
         let span_range = (tokens.start_index() - 1)..(close_index + 1);
 
         let (inner_tokens, outer_tokens) = tokens.split_at(close_index);

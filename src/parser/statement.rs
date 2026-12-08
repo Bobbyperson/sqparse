@@ -9,6 +9,7 @@ use crate::ast::{
     WaitStatement, WaitThreadSoloStatement, WaitThreadStatement, WhileStatement, YieldStatement,
 };
 use crate::parser::ParseResult;
+use crate::parser::depth;
 use crate::parser::class::class_definition;
 use crate::parser::control::{
     for_definition, foreach_index, foreach_value, if_statement_type, switch_case,
@@ -72,6 +73,8 @@ fn inner_statement(tokens: TokenList) -> ParseResult<Statement> {
 }
 
 pub fn statement_type(tokens: TokenList) -> ParseResult<StatementType> {
+    let _depth = depth::enter(tokens)?;
+
     // Look ahead to allow empty statements.
     if tokens.terminal(TerminalToken::Semicolon).is_ok() {
         return Ok((tokens, StatementType::Empty(EmptyStatement { empty: None })));
@@ -588,7 +591,13 @@ pub fn typed_function_or_var_definition_statement(tokens: TokenList) -> ParseRes
         }
         (true, Ok(_)) => Err(next_tokens.error(ParseErrorType::IllegalLineBreak)),
 
-        // Linebreak between a variable type and the variable definition IS allowed. (??!)
+        // A bare identifier at the end of a line is an expression statement, not the type of a
+        // declaration on the next line: `unreachable\nFoo()` is two statements.
+        (true, Err(_)) if matches!(type_, Type::Plain(_)) => {
+            Err(next_tokens.error(ParseErrorType::IllegalLineBreak))
+        }
+
+        // Otherwise a linebreak between a variable type and the variable definition IS allowed.
         (_, Err(_)) => typed_var_definition_statement(next_tokens, type_)
             .with_context_from(ContextType::VarDefinition, tokens)
             .map_val(StatementType::VarDefinition),

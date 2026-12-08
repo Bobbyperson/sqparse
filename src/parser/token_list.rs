@@ -65,6 +65,20 @@ impl<'s> TokenList<'s> {
         })
     }
 
+    /// Index one past the last token in this list.
+    pub fn end_index(self) -> usize {
+        self.tokens.len()
+    }
+
+    /// Returns a list starting at `index`, if it is between the current position and the end.
+    pub fn skip_to(self, index: usize) -> Option<TokenList<'s>> {
+        (index >= self.index && index <= self.tokens.len()).then_some(TokenList {
+            flavor: self.flavor,
+            tokens: self.tokens,
+            index,
+        })
+    }
+
     pub fn split_at(self, index: usize) -> (TokenList<'s>, TokenList<'s>) {
         assert!(index >= self.index);
         (
