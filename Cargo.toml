@@ -1,6 +1,6 @@
 [package]
 name = "sqparse"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 description = "Squirrel3 and Squirrel_re parser."
 keywords = ["squirrel", "parser"]
